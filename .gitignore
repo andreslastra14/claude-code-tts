@@ -1,0 +1,36 @@
+# Virtualenv
+.venv/
+venv/
+env/
+
+# Cache y runtime
+cache/
+*.log
+*.log.err
+.pid
+
+# Muestras de voz personales (no compartir)
+voices/*.wav
+voices/*.mp3
+voices/*.flac
+!voices/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+
+# Backups
+*.bak
+*.bak-*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db

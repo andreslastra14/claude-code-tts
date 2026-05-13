@@ -1,0 +1,8 @@
+# Engine premium con clonación de voz (instalación opcional, ~3GB).
+# Después de instalar requirements.txt, ejecuta:
+#   pip install -r requirements-chatterbox.txt
+# Requiere Python 3.9-3.12 (3.13 puede no funcionar todavía).
+
+torch>=2.1
+torchaudio>=2.1
+chatterbox-tts>=0.1

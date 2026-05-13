@@ -1,0 +1,13 @@
+# Mínimo para arrancar (Edge-TTS, sin descarga de modelos pesados)
+fastapi>=0.110
+uvicorn[standard]>=0.27
+pydantic>=2.5
+
+# Audio playback y conversión
+sounddevice>=0.4.6
+soundfile>=0.12
+miniaudio>=1.59  # decoder MP3 ligero (Edge-TTS)
+numpy>=1.24
+
+# Engine fallback (gratis, sin instalación de modelos)
+edge-tts>=6.1
