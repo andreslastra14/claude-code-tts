@@ -11,3 +11,6 @@ numpy>=1.24
 
 # Engine fallback (gratis, sin instalación de modelos)
 edge-tts>=6.1
+
+# MCP server SDK — para que Claude Code llame mcp__tts__say como tool nativa
+mcp>=1.0

@@ -1,41 +1,77 @@
 # Instalador one-shot para Claude Code TTS Feedback.
 #
 # Hace TODO lo necesario en una PC nueva:
-#   1. Crea venv y instala dependencias Python (Edge-TTS).
-#   2. Registra el MCP server `tts` en ~/.claude.json.
-#   3. Agrega hook Notification a ~/.claude/settings.local.json.
-#   4. Inserta sección "Feedback Audible" en ~/.claude/CLAUDE.md (si no está).
-#   5. Arranca el servidor en background.
+#   1. Detecta Python 3.10+ (probando python, py -3.13, py -3.12, py -3.11, py -3.10).
+#   2. Crea venv y instala dependencias (Edge-TTS + MCP SDK).
+#   3. Registra el MCP server `tts` en ~/.claude.json.
+#   4. Agrega hooks Notification + PostToolUse:TaskUpdate a ~/.claude/settings.local.json.
+#   5. Inserta sección "Feedback Audible" en ~/.claude/CLAUDE.md (si no esta).
+#   6. Arranca el servidor en background.
 #
-# Después de ejecutar, REINICIA Claude Code para que cargue el MCP `tts`.
+# Despues de ejecutar, REINICIA Claude Code para que cargue el MCP `tts`.
 #
 # Uso:
 #   git clone https://github.com/andreslastra14/claude-code-tts.git $HOME\.claude\tts-server
 #   cd $HOME\.claude\tts-server
 #   .\install.ps1
+#
+# Compatible con PowerShell 5.1 y 7+. Toda la logica que toca JSON vive en
+# scripts/*.py para evitar parser issues con here-strings en PS 5.1.
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $venv = Join-Path $root ".venv"
 $claudeDir = Join-Path $HOME ".claude"
-$claudeJson = Join-Path $HOME ".claude.json"
-$settingsLocal = Join-Path $claudeDir "settings.local.json"
 $claudeMd = Join-Path $claudeDir "CLAUDE.md"
 
-function Step([string]$msg) { Write-Host "`n[install] $msg" -ForegroundColor Cyan }
-function OK([string]$msg)   { Write-Host "  ✓ $msg" -ForegroundColor Green }
-function Warn([string]$msg) { Write-Host "  ! $msg" -ForegroundColor Yellow }
+function Step([string]$msg) { Write-Host ""; Write-Host "[install] $msg" -ForegroundColor Cyan }
+function OK([string]$msg)   { Write-Host "  [ok] $msg" -ForegroundColor Green }
+function Warn([string]$msg) { Write-Host "  [!] $msg" -ForegroundColor Yellow }
 
-# --- 1. Verificar Python y crear venv -------------------------------------
-Step "Verificando Python..."
-$pythonCmd = (Get-Command python -ErrorAction SilentlyContinue).Source
-if (-not $pythonCmd) { throw "Python no está en PATH. Instala Python 3.10+ desde python.org" }
-$pyVer = & python --version
+# --- 1. Detectar Python 3.10+ ---------------------------------------------
+Step "Detectando Python 3.10+..."
+
+function Find-Python {
+    # Probar 'python' primero (solo si existe y no es el alias Store de Windows)
+    $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($pythonCmd -and $pythonCmd.Source -notlike "*WindowsApps*python.exe") {
+        $ver = & $pythonCmd.Source --version 2>&1
+        if ($ver -match "Python (\d+)\.(\d+)") {
+            $major = [int]$matches[1]; $minor = [int]$matches[2]
+            if ($major -eq 3 -and $minor -ge 10) { return $pythonCmd.Source }
+        }
+    }
+    # Probar el launcher 'py' con versiones especificas
+    $pyLauncher = (Get-Command py -ErrorAction SilentlyContinue).Source
+    if ($pyLauncher) {
+        foreach ($v in @("3.13", "3.12", "3.11", "3.10")) {
+            $test = & $pyLauncher "-$v" --version 2>&1
+            if ($test -match "Python") { return "$pyLauncher|-$v" }
+        }
+    }
+    return $null
+}
+
+$pythonSpec = Find-Python
+if (-not $pythonSpec) {
+    throw "No se encontro Python 3.10+. Instala desde https://www.python.org/downloads/ y reintenta."
+}
+
+if ($pythonSpec -like "*|*") {
+    $parts = $pythonSpec -split '\|'
+    $pythonCmd = $parts[0]; $pythonArg = $parts[1]
+    $pyVer = & $pythonCmd $pythonArg --version
+} else {
+    $pythonCmd = $pythonSpec; $pythonArg = $null
+    $pyVer = & $pythonCmd --version
+}
 OK "Python encontrado: $pyVer"
 
+# --- 2. Crear venv + instalar dependencias --------------------------------
 if (-not (Test-Path $venv)) {
     Step "Creando venv..."
-    & python -m venv $venv
+    if ($pythonArg) { & $pythonCmd $pythonArg -m venv $venv }
+    else { & $pythonCmd -m venv $venv }
     OK "venv creado en .venv"
 } else {
     OK "venv ya existe"
@@ -45,117 +81,67 @@ $venvPython = Join-Path $venv "Scripts\python.exe"
 $venvPip = Join-Path $venv "Scripts\pip.exe"
 
 Step "Instalando dependencias..."
-& $venvPip install --upgrade pip --quiet 2>&1 | Out-Null
+& $venvPython -m pip install --upgrade pip --quiet
 & $venvPip install -r (Join-Path $root "requirements.txt") --quiet
-OK "Dependencias instaladas"
+OK "Dependencias instaladas (incluye MCP SDK)"
 
-# --- 2. Asegurar que ~/.claude/ existe ------------------------------------
+# --- 3. Asegurar que ~/.claude/ existe ------------------------------------
 if (-not (Test-Path $claudeDir)) {
     New-Item -ItemType Directory -Path $claudeDir | Out-Null
     OK "Creado $claudeDir"
 }
 
-# --- 3. Registrar MCP server `tts` en ~/.claude.json ----------------------
-Step "Registrando MCP server `tts` en ~/.claude.json..."
-$mcpServerScript = Join-Path $root "mcp-server.py"
-$pyScript = @"
-import json, os, sys
-from pathlib import Path
-p = Path(r'$claudeJson')
-data = json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}
-data.setdefault('mcpServers', {})['tts'] = {
-    'type': 'stdio',
-    'command': r'$venvPython',
-    'args': [r'$mcpServerScript'],
-    'env': {}
-}
-p.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
-print('OK')
-"@
-$result = & $venvPython -c $pyScript
-if ($result -eq "OK") { OK "MCP `tts` registrado" } else { Warn "Algo raro: $result" }
+# --- 4. Registrar MCP server `tts` en ~/.claude.json ----------------------
+Step "Registrando MCP server tts en ~/.claude.json..."
+$mcpServer = Join-Path $root "mcp-server.py"
+$registerScript = Join-Path $root "scripts\register-mcp.py"
+$result = & $venvPython $registerScript $venvPython $mcpServer
+if ($result -eq "OK") { OK "MCP tts registrado" } else { Warn "Estado raro: $result" }
 
-# --- 4. Hooks en settings.local.json --------------------------------------
-Step "Configurando hooks (Notification + TaskUpdate completado)..."
+# --- 5. Hooks en settings.local.json --------------------------------------
+Step "Configurando hooks (Notification + PostToolUse:TaskUpdate)..."
 $clientScript = Join-Path $root "client.py"
 $hookCommand = "python `"$clientScript`""
-$pyHook = @"
-import json
-from pathlib import Path
-p = Path(r'$settingsLocal')
-data = json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}
-hooks = data.setdefault('hooks', {})
-cmd = r'$hookCommand'
-
-def has_client_hook(group_list):
-    return any(
-        h.get('command', '').replace('\\', '/').endswith('client.py') or 'tts-server' in h.get('command', '')
-        for grp in group_list for h in grp.get('hooks', [])
-    )
-
-added = []
-
-# Notification (sin matcher)
-notif = hooks.setdefault('Notification', [])
-if not has_client_hook(notif):
-    notif.append({'hooks': [{'type': 'command', 'command': cmd, 'timeout': 2}]})
-    added.append('Notification')
-
-# PostToolUse con matcher TaskUpdate
-post = hooks.setdefault('PostToolUse', [])
-task_groups = [g for g in post if g.get('matcher') == 'TaskUpdate']
-if not any(has_client_hook([g]) for g in task_groups):
-    post.append({
-        'matcher': 'TaskUpdate',
-        'hooks': [{'type': 'command', 'command': cmd, 'timeout': 2}]
-    })
-    added.append('PostToolUse:TaskUpdate')
-
-if added:
-    p.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
-    print('ADDED:' + ','.join(added))
-else:
-    print('EXISTS')
-"@
-$hookResult = & $venvPython -c $pyHook
+$hooksScript = Join-Path $root "scripts\install-hooks.py"
+$hookResult = & $venvPython $hooksScript $hookCommand
 if ($hookResult -like "ADDED:*") { OK "Hooks agregados: $($hookResult.Substring(6))" }
 elseif ($hookResult -eq "EXISTS") { OK "Hooks ya estaban configurados" }
 else { Warn "Estado raro: $hookResult" }
 
-# --- 5. Sección "Feedback Audible" en CLAUDE.md ---------------------------
+# --- 6. Seccion "Feedback Audible" en CLAUDE.md ---------------------------
 Step "Verificando CLAUDE.md..."
-$claudeMdSection = Get-Content (Join-Path $root "claude-md-section.md") -Raw -ErrorAction SilentlyContinue
-if (-not $claudeMdSection) {
-    Warn "No se encontró claude-md-section.md (skipping)"
+$sectionFile = Join-Path $root "claude-md-section.md"
+if (-not (Test-Path $sectionFile)) {
+    Warn "No se encontro claude-md-section.md (skipping)"
 } else {
+    $sectionContent = Get-Content $sectionFile -Raw
     if (Test-Path $claudeMd) {
         $current = Get-Content $claudeMd -Raw
-        if ($current -match "Feedback Audible \(MCP ``tts``\)") {
-            OK "Sección ya existe en CLAUDE.md"
+        if ($current -match "Feedback Audible") {
+            OK "Seccion ya existe en CLAUDE.md"
         } else {
-            Add-Content -Path $claudeMd -Value "`n$claudeMdSection"
-            OK "Sección 'Feedback Audible' agregada a CLAUDE.md"
+            Add-Content -Path $claudeMd -Value "`n$sectionContent"
+            OK "Seccion 'Feedback Audible' agregada a CLAUDE.md"
         }
     } else {
-        Set-Content -Path $claudeMd -Value $claudeMdSection -Encoding UTF8
-        OK "CLAUDE.md creado con sección 'Feedback Audible'"
+        Set-Content -Path $claudeMd -Value $sectionContent -Encoding UTF8
+        OK "CLAUDE.md creado con seccion 'Feedback Audible'"
     }
 }
 
-# --- 6. Arrancar el servidor ----------------------------------------------
+# --- 7. Arrancar el servidor ----------------------------------------------
 Step "Arrancando servidor TTS en background..."
 & (Join-Path $root "start.ps1")
 
-# --- 7. Mensaje final -----------------------------------------------------
+# --- 8. Mensaje final -----------------------------------------------------
 Write-Host ""
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
-Write-Host " ✓ Instalación completa" -ForegroundColor Green
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host "===============================================================" -ForegroundColor Green
+Write-Host " [ok] Instalacion completa" -ForegroundColor Green
+Write-Host "===============================================================" -ForegroundColor Green
 Write-Host ""
-Write-Host "  Próximo paso: REINICIA Claude Code para que cargue el MCP 'tts'."
+Write-Host "  Proximo paso: REINICIA Claude Code para que cargue el MCP 'tts'."
 Write-Host ""
 Write-Host "  Verificar servidor:    curl http://127.0.0.1:7777/health"
 Write-Host "  Probar voz:            .\test-speak.ps1"
-Write-Host "  Probar pitches:        & .\.venv\Scripts\python.exe .\test-pitch.py"
-Write-Host "  Auto-arranque login:   ver README.md sección 'Auto-arranque'"
+Write-Host "  Auto-arranque login:   ver README.md seccion 'Auto-arranque'"
 Write-Host ""

@@ -18,7 +18,7 @@ if (-not (Test-Path $venvPython)) {
 if (Test-Path $pidFile) {
     $existingPid = Get-Content $pidFile -ErrorAction SilentlyContinue
     if ($existingPid -and (Get-Process -Id $existingPid -ErrorAction SilentlyContinue)) {
-        Write-Host "[start] Ya está corriendo (PID $existingPid). Para parar: .\stop.ps1"
+        Write-Host "[start] Ya esta corriendo (PID $existingPid). Para parar: .\stop.ps1"
         exit 0
     }
 }
@@ -33,5 +33,6 @@ $proc = Start-Process -FilePath $venvPython `
     -PassThru
 
 $proc.Id | Out-File -FilePath $pidFile -Encoding ascii -NoNewline
-Write-Host "[start] PID $($proc.Id) — log en $logFile"
-Write-Host "[start] Health check: curl http://127.0.0.1:7777/health"
+Write-Host "[start] PID $($proc.Id) - log en $logFile"
+$healthUrl = "http://127.0.0.1:7777/health"
+Write-Host "[start] Health check: curl $healthUrl"
