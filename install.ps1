@@ -101,7 +101,9 @@ if ($result -eq "OK") { OK "MCP tts registrado" } else { Warn "Estado raro: $res
 # --- 5. Hooks en settings.local.json --------------------------------------
 Step "Configurando hooks (Notification + PostToolUse:TaskUpdate)..."
 $clientScript = Join-Path $root "client.py"
-$hookCommand = "python `"$clientScript`""
+# Usar el python del venv directamente — depender de 'python' en PATH
+# rompe en Windows cuando el alias del Microsoft Store no esta deshabilitado.
+$hookCommand = "`"$venvPython`" `"$clientScript`""
 $hooksScript = Join-Path $root "scripts\install-hooks.py"
 $hookResult = & $venvPython $hooksScript $hookCommand
 if ($hookResult -like "ADDED:*") { OK "Hooks agregados: $($hookResult.Substring(6))" }
